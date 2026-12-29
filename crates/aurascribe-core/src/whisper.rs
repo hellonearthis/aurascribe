@@ -145,6 +145,8 @@ pub async fn transcribe_segments(
     let mut cmd = Command::new(python_executable());
     cmd.env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

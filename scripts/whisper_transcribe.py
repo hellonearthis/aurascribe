@@ -130,7 +130,7 @@ def main() -> int:
         "language": getattr(info, "language", language) or "",
         "segments": segments,
     }
-    json.dump(payload, sys.stdout, ensure_ascii=False)
+    json.dump(payload, sys.stdout, ensure_ascii=True)
     sys.stdout.write("\n")
     return 0
 
