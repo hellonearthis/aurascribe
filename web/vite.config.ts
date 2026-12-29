@@ -21,6 +21,7 @@ interface RawPart {
 
 interface RawTranscriptJson {
   readonly model?: string
+  readonly turns?: readonly RawTurn[]
   readonly parts?: readonly RawPart[]
 }
 
@@ -81,16 +82,15 @@ const srtToLyrics = (srt: string, title: string, offsetSeconds: number) => {
 }
 
 const rawJsonToChunk = (raw: RawTranscriptJson, offsetSeconds: number) => {
-  const turns = (raw.parts ?? []).flatMap(part =>
-    (part.turns ?? [])
-      .filter(turn => (turn.text ?? '').trim().length > 0)
-      .map(turn => ({
-        speaker: turn.speaker || 'Speaker 1',
-        text: (turn.text ?? '').trim(),
-        ...(turn.start ? { start: turn.start } : {}),
-        ...(turn.end ? { end: turn.end } : {}),
-      })),
-  )
+  const sourceTurns = raw.turns ?? (raw.parts ?? []).flatMap(part => part.turns ?? [])
+  const turns = sourceTurns
+    .filter(turn => (turn.text ?? '').trim().length > 0)
+    .map(turn => ({
+      speaker: turn.speaker || 'Speaker 1',
+      text: (turn.text ?? '').trim(),
+      ...(turn.start ? { start: turn.start } : {}),
+      ...(turn.end ? { end: turn.end } : {}),
+    }))
   return {
     model: raw.model || 'whisper:large-v3-turbo',
     offsetSeconds,
