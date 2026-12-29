@@ -148,10 +148,16 @@ flowchart LR
 ## <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/section-04-light.svg"><img alt="04 / Commands" src="docs/readme/section-04.svg" width="550" height="40"></picture>
 
 
-- **Transcribe locally with `faster-whisper` (no API key needed):**
+- **Transcribe locally with `faster-whisper` and Sherpa-ONNX speaker tracking (no API key needed):**
   ```bash
   aurascribe transcribe interview.mp4 --backend whisper --timestamps --out transcript.md
   ```
+  Tracks `Speaker 1`, `Speaker 2`, and so on across all 14-minute chunks using a shared WeSpeaker ONNX embedding bank (`wespeaker_en_voxceleb_resnet34_LM.onnx`, downloaded automatically to the local cache). On Windows, CUDA 12 runtime DLLs (`cublas64_12.dll`) are detected automatically when installed.
+- **Run the local key-free Web UI (`web/`):**
+  ```bash
+  cd web && npm run dev
+  ```
+  The dev server streams Speech and Lyrics jobs to your local `aurascribe --backend whisper` binary with a live chunk progress bar, elapsed time, ETA, and cancel support.
 - **Transcribe audio, video, or URLs (`aurascribe transcribe`):**
   ```bash
   aurascribe transcribe https://x.com/i/spaces/SPACE_ID --index archive.db --save-audio

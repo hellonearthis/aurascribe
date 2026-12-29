@@ -37,6 +37,15 @@ For an existing Homebrew tap, generate a formula after the release has all four 
 
 Install FFmpeg with ffprobe to check durations, extract audio and split recordings over 14 minutes or 12 MiB. Use yt-dlp for supported hosted video and replay links. X Spaces need yt-dlp 2026.12.12 or newer. On macOS, run `brew install ffmpeg yt-dlp`. On Ubuntu, run `sudo apt-get update && sudo apt-get install -y ffmpeg yt-dlp`. Keep yt-dlp current for sites whose extractors change. When ffprobe cannot determine the duration, AuraScribe uses FFmpeg to segment the recording. Downloads are limited to 1 GiB per recording. For a podcast, use the direct episode media link.
 
+## Local Whisper mode (no API key needed)
+
+Use `--backend whisper` on `transcribe` or `lyrics` to run `faster-whisper` locally (default model: `large-v3-turbo`).
+
+- Install Python dependencies: `pip install faster-whisper sherpa-onnx`
+- Cross-chunk speaker tracking uses `wespeaker_en_voxceleb_resnet34_LM.onnx`, downloaded automatically on first diarized run to `%LOCALAPPDATA%\aurascribe\models` (Windows) or `${XDG_CACHE_HOME:-$HOME/.cache}/aurascribe/models` (macOS/Linux). Override the path with `AURASCRIBE_SPEAKER_MODEL` or the Python interpreter with `AURASCRIBE_WHISPER_PYTHON`.
+- On Windows, AuraScribe registers CUDA 12 runtime DLLs (`cublas64_12.dll`) from pip `nvidia/*/bin` wheels or `CUDA\v12.*\bin` automatically even when `CUDA_PATH` points to CUDA 13.x.
+- Run `npm run dev` inside `web/` to use the local browser UI with live chunk progress, elapsed time, ETA, and cancel support.
+
 ## Gemini access
 
 Create a key in [Google AI Studio](https://aistudio.google.com/api-keys). Supply it through your shell or secret manager as `GEMINI_API_KEY` before launching the CLI or MCP client. Transcription, analysis and embeddings send data to Gemini and can incur charges. Keyword search on an existing index works without a key.
