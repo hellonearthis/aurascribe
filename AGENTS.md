@@ -3,7 +3,7 @@
 Instructions for AI coding agents working in or using `aurascribe`.
 
 ## What this repo is
-AuraScribe is a Rust workspace (`crates/aurascribe-core` + `crates/aurascribe-cli`) that builds a single `aurascribe` binary for fast audio/video transcription via `gemini-transcribe-1`, audio analysis via `gemini-4-hydrogen`, compact 768-dim `gemini-embedding-001` SQLite hybrid search, and an embedded JSON-RPC 2.0 stdio MCP server (`aurascribe mcp`).
+AuraScribe is a Rust workspace (`crates/aurascribe-core` + `crates/aurascribe-cli`) that builds a single `aurascribe` binary for fast audio/video transcription via `gemini-transcribe-1` or local `faster-whisper` (`--backend whisper`, no API key needed), synced song lyrics (`--backend whisper` supported), audio analysis via `gemini-4-hydrogen`, compact 768-dim `gemini-embedding-001` SQLite hybrid search (with offline FTS5 keyword search), and an embedded JSON-RPC 2.0 stdio MCP server (`aurascribe mcp`). The local web dev server (`web/vite.config.ts`) also bridges Speech and Lyrics to `aurascribe --backend whisper` without requiring API keys.
 
 ## Build and test commands
 - Run unit tests: `cargo test`

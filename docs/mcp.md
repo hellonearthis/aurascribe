@@ -1,6 +1,6 @@
 # AuraScribe MCP server
 
-Run `aurascribe mcp` from your MCP client. The server uses JSON-RPC 2.0 over standard input and output. Set `GEMINI_API_KEY` in the environment inherited by the client for transcription, analysis and semantic search. The four plugin examples inherit the environment. Keyword search and reading transcript sections work without a key.
+Run `aurascribe mcp` from your MCP client. The server uses JSON-RPC 2.0 over standard input and output. Set `GEMINI_API_KEY` in the environment inherited by the client for Gemini transcription, lyrics, analysis and semantic search. The four plugin examples inherit the environment. Local Whisper transcription (`backend: "whisper"` on `transcribe_media`), keyword search and reading transcript sections work without a key.
 
 The server loads its tool definitions from the [OpenAI plugin manifest](../plugins/openai/tools.json) at compile time. Send `tools/list` to read the schema embedded in your installed version.
 
@@ -28,6 +28,7 @@ Call `transcribe_media` with a local audio or video path, a direct audio link or
 ```
 
 - Choose `md`, `txt`, `json`, `srt` or `vtt` for `format`. Set `mode` to `verbatim` or `smart`. Use `timestamps` for timed prose.
+- Set `backend` to `whisper` to transcribe locally with `faster-whisper` (no `GEMINI_API_KEY` required). The default is `gemini`. Set `model` to override the default (`gemini-transcribe-1`, or `large-v3-turbo` for `whisper`).
 - `speakers` and `vocab` accept arrays of strings. Speaker names take priority within the 1,000-term vocabulary. Supply BCP-47 language hints in `language_codes`.
 - `concurrency` controls how many chunks run in parallel, from 1 to 6. The default is 3.
 - `out` accepts a file, an existing directory or a new directory ending in `/`. Missing parents are created. Omit it for `<Title> Transcript.<ext>` in the [output folder](#output-files). Automatic names use a numbered suffix to preserve existing files. If the default directory is unwritable, the response includes the transcript inline with a warning. Use `-` for an inline transcript only.
@@ -47,7 +48,7 @@ The server writes `out`, `save_audio` and `index_db` files inside one folder. Re
 
 - Choose visible names. Files and folders that start with a dot are reserved, and so are agent instruction files: `AGENT.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `QWEN.md` and `SKILL.md`, in any letter case. On Windows, names with a colon are reserved too. The output folder itself can be inside a hidden folder.
 
-These checks run before AuraScribe creates a folder or sends a request. The search tools can open an index in any folder, always read-only.
+These checks run before AuraScribe creates a folder or sends a request. All MCP file access, including read-only `index_db` and local `input` paths, stays inside `AURASCRIBE_MCP_ROOT`.
 
 ## Media links
 

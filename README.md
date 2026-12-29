@@ -148,6 +148,10 @@ flowchart LR
 ## <picture><source media="(prefers-color-scheme: light)" srcset="docs/readme/section-04-light.svg"><img alt="04 / Commands" src="docs/readme/section-04.svg" width="550" height="40"></picture>
 
 
+- **Transcribe locally with `faster-whisper` (no API key needed):**
+  ```bash
+  aurascribe transcribe interview.mp4 --backend whisper --timestamps --out transcript.md
+  ```
 - **Transcribe audio, video, or URLs (`aurascribe transcribe`):**
   ```bash
   aurascribe transcribe https://x.com/i/spaces/SPACE_ID --index archive.db --save-audio
@@ -176,13 +180,14 @@ aurascribe lyrics Lantern.wav
 aurascribe lyrics Lantern.wav --format lrc --save-audio
 aurascribe lyrics Lantern.wav --format srt --out captions.srt
 aurascribe lyrics Lantern.wav --model gemini-3.5-flash --out -
+aurascribe lyrics Lantern.wav --backend whisper --format lrc --out Lantern.lrc
 ```
 
 The first command writes `Lantern Lyrics.md` with estimated BPM, key and mood. The sheet uses `[Intro]`, `[Verse 1]`, `[Verse 2]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]` and `[Outro]` where sung. Backing vocals appear in parentheses.
 
 Choose `--format lrc` for `Lantern.lrc` with lines like `[00:01.20] One lantern`, or `--format srt` for `Lantern Lyrics.srt`. Use `--out` for a file or directory and `--out -` for stdout. `--save-audio` adds `Lantern Audio.mp3` at 128 kbps. Automatic names get a numbered suffix on reruns. Supply a file path after the flag to name or replace the MP3 yourself.
 
-`--model` defaults to `gemini-4-hydrogen` with `gemini-3.5-flash` fallback when unavailable. LRC and SRT also send each sung part to `gemini-transcribe-1` for word timestamps. The first and last matching words anchor each line. If a line has no match, use `--format md` for the untimed sheet. For MCP, call [`transcribe_lyrics`](docs/mcp.md#transcribe-lyrics).
+`--model` defaults to `gemini-4-hydrogen` with `gemini-3.5-flash` fallback when unavailable. Add `--backend whisper` to transcribe synced lyrics locally with `faster-whisper` (`large-v3-turbo` by default, word-level timestamps enabled for `.lrc` and `.srt`, no API key needed). For Gemini LRC and SRT, each sung part also goes to `gemini-transcribe-1` for word timestamps. The first and last matching words anchor each line. If a line has no match, use `--format md` for the untimed sheet. For MCP, call [`transcribe_lyrics`](docs/mcp.md#transcribe-lyrics).
 
 
 <p align="center"><img src="docs/readme/divider.svg" alt="" width="960" height="3"></p>
