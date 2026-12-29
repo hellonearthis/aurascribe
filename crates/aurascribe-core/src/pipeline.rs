@@ -13,6 +13,7 @@ use crate::format::{
 use crate::gemini::{check_model, GeminiClient, TranscribeOptions};
 use crate::index::{index_passages, TranscriptIndex};
 use crate::media::{prepare_chunks, private_temp_dir, resolve_input, PreparedMp3, CHUNK_SECS};
+use crate::whisper::{build_initial_prompt, transcribe_file, WhisperOptions};
 
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
@@ -59,8 +60,27 @@ pub async fn run_transcription_pipeline(
     run_transcription_pipeline_with_progress(client, cfg, |_, _| {}).await
 }
 
+pub async fn run_whisper_transcription_pipeline(cfg: &PipelineConfig) -> Result<PipelineResult> {
+    run_whisper_transcription_pipeline_with_progress(cfg, |_, _| {}).await
+}
+
+pub async fn run_whisper_transcription_pipeline_with_progress(
+    cfg: &PipelineConfig,
+    progress: impl Fn(usize, usize) + Send + Sync,
+) -> Result<PipelineResult> {
+    run_pipeline_inner(None, cfg, progress).await
+}
+
 pub async fn run_transcription_pipeline_with_progress(
     client: &GeminiClient,
+    cfg: &PipelineConfig,
+    progress: impl Fn(usize, usize) + Send + Sync,
+) -> Result<PipelineResult> {
+    run_pipeline_inner(Some(client), cfg, progress).await
+}
+
+async fn run_pipeline_inner(
+    client: Option<&GeminiClient>,
     cfg: &PipelineConfig,
     progress: impl Fn(usize, usize) + Send + Sync,
 ) -> Result<PipelineResult> {
@@ -72,7 +92,9 @@ pub async fn run_transcription_pipeline_with_progress(
         cfg.mode != "smart" || !matches!(cfg.format, OutputFormat::Srt | OutputFormat::Vtt),
         "Captions require word timestamps. Use --mode verbatim with SRT or WebVTT."
     );
-    check_model(&cfg.model)?;
+    if client.is_some() {
+        check_model(&cfg.model)?;
+    }
     let mut warnings = Vec::new();
     let tmp = private_temp_dir()?;
     let resolved = resolve_input(&cfg.input, tmp.path()).await?;
@@ -97,12 +119,19 @@ pub async fn run_transcription_pipeline_with_progress(
     let vocab = vocabulary(&candidate_speakers, &cfg.vocab, &mut warnings);
     let total_chunks = chunks.len();
     ensure!(total_chunks > 0, "No audio chunks to transcribe");
+    let language_codes = unique_terms(cfg.language_codes.iter().cloned());
     let opts = TranscribeOptions {
         model: cfg.model.clone(),
         mode: cfg.mode.clone(),
-        custom_vocabulary: vocab,
-        language_codes: unique_terms(cfg.language_codes.iter().cloned()),
+        custom_vocabulary: vocab.clone(),
+        language_codes: language_codes.clone(),
         ..TranscribeOptions::default()
+    };
+    let whisper_opts = WhisperOptions {
+        model: cfg.model.clone(),
+        language_codes,
+        initial_prompt: build_initial_prompt(&candidate_speakers, &vocab),
+        ..WhisperOptions::default()
     };
 
     // Indexing is optional. Check the database before the first billed call,
@@ -117,18 +146,28 @@ pub async fn run_transcription_pipeline_with_progress(
                 None
             }
         });
+    let concurrency = if client.is_some() {
+        cfg.concurrency
+    } else {
+        // Keep local GPU runs sequential so chunks do not compete for VRAM.
+        1
+    };
     let jobs = stream::iter(chunks.into_iter().enumerate())
         .map(|(idx, (path, mime))| {
             let opts = &opts;
+            let whisper_opts = &whisper_opts;
             async move {
-                let result = match tokio::fs::read(path).await {
-                    Ok(bytes) => client.transcribe_bytes(&bytes, &mime, opts).await,
-                    Err(err) => Err(err.into()),
+                let result = match client {
+                    Some(gemini) => match tokio::fs::read(path).await {
+                        Ok(bytes) => gemini.transcribe_bytes(&bytes, &mime, opts).await,
+                        Err(err) => Err(err.into()),
+                    },
+                    None => transcribe_file(&path, whisper_opts).await,
                 };
                 (idx, result)
             }
         })
-        .buffer_unordered(cfg.concurrency)
+        .buffer_unordered(concurrency)
         .enumerate()
         .map(|(done, result)| {
             progress(done + 1, total_chunks);
@@ -161,7 +200,7 @@ struct Recording {
 }
 
 async fn finish_transcript(
-    client: &GeminiClient,
+    client: Option<&GeminiClient>,
     cfg: &PipelineConfig,
     recording: Recording,
     results: Vec<Result<(String, String)>>,
@@ -197,8 +236,11 @@ async fn finish_transcript(
         .map(|text| {
             let (names, title) = (&candidate_speakers, &title);
             async move {
+                let Some(gemini) = client else {
+                    return Ok(HashMap::new());
+                };
                 let detected = detected_speakers(&parse_raw_turns(&text));
-                client
+                gemini
                     .attribute_speakers(&text, &detected, names, title)
                     .await
             }
@@ -323,26 +365,30 @@ async fn finish_transcript(
                 .iter()
                 .map(|t| format!("{}: {}", t.speaker, t.text))
                 .collect();
-            let embs = match client.embed_texts(&texts, cfg.embed_dim).await {
-                Ok(v)
-                    if v.len() == passages.len()
-                        && v.iter()
-                            .all(|row| row.len() == cfg.embed_dim && !row.is_empty()) =>
-                {
-                    Some(v)
-                }
-                Ok(_) => {
-                    warnings.push(
-                        "Embedding count or dimension mismatch. Using keyword search only.".into(),
-                    );
-                    None
-                }
-                Err(err) => {
-                    warnings.push(format!(
-                        "Embedding failed. Using keyword search only. {err:#}"
-                    ));
-                    None
-                }
+            let embs = match client {
+                Some(gemini) => match gemini.embed_texts(&texts, cfg.embed_dim).await {
+                    Ok(v)
+                        if v.len() == passages.len()
+                            && v.iter()
+                                .all(|row| row.len() == cfg.embed_dim && !row.is_empty()) =>
+                    {
+                        Some(v)
+                    }
+                    Ok(_) => {
+                        warnings.push(
+                            "Embedding count or dimension mismatch. Using keyword search only."
+                                .into(),
+                        );
+                        None
+                    }
+                    Err(err) => {
+                        warnings.push(format!(
+                            "Embedding failed. Using keyword search only. {err:#}"
+                        ));
+                        None
+                    }
+                },
+                None => None,
             };
             match idx.insert_document_for_input(
                 &cfg.input,
@@ -569,7 +615,7 @@ mod tests {
             Ok(("[00:00.25 - 00:01] Speaker 1: Goodbye".into(), "fallback".into())),
             Ok((String::new(), "primary".into())),
         ];
-        let result = finish_transcript(&client, &cfg, recording, parts)
+        let result = finish_transcript(Some(&client), &cfg, recording, parts)
             .await
             .unwrap();
         assert_eq!(result.words, 4);

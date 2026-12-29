@@ -5,3 +5,4 @@ pub mod lyrics;
 pub mod media;
 pub mod pipeline;
 mod subrip;
+pub mod whisper;

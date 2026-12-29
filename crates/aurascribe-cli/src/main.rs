@@ -6,7 +6,10 @@ use aurascribe_core::gemini::GeminiClient;
 use aurascribe_core::index::{SearchHit, TranscriptIndex};
 use aurascribe_core::lyrics::{transcribe_lyrics, LyricsFormat, DEFAULT_MODEL};
 use aurascribe_core::media::check_audio;
-use aurascribe_core::pipeline::{run_transcription_pipeline, PipelineConfig};
+use aurascribe_core::pipeline::{
+    run_transcription_pipeline, run_whisper_transcription_pipeline, PipelineConfig,
+};
+use aurascribe_core::whisper::DEFAULT_WHISPER_MODEL;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +31,13 @@ struct Cli {
 
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+enum TranscribeBackend {
+    #[default]
+    Gemini,
+    Whisper,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -89,7 +99,10 @@ enum Commands {
         /// Embedding vector dimension (default 768; up to 1536)
         #[arg(long, default_value_t = 768, value_parser = clap::value_parser!(u16).range(1..=1536))]
         embed_dim: u16,
-        /// Override Gemini transcription model
+        /// Transcription backend: gemini (cloud) or whisper (local faster-whisper)
+        #[arg(long, value_enum, default_value_t = TranscribeBackend::Gemini)]
+        backend: TranscribeBackend,
+        /// Override transcription model (default: gemini-transcribe-1, or large-v3-turbo for whisper)
         #[arg(long, default_value = "gemini-transcribe-1")]
         model: String,
         /// Optional title override
@@ -436,11 +449,15 @@ async fn run(cli: Cli) -> Result<()> {
             concurrency,
             index,
             embed_dim,
+            backend,
             model,
             title,
         } => {
-            let key = cli.api_key.unwrap_or_default();
-            let client = gemini(key)?;
+            let model = if backend == TranscribeBackend::Whisper && model == "gemini-transcribe-1" {
+                DEFAULT_WHISPER_MODEL.to_string()
+            } else {
+                model
+            };
             let mut vocab_terms = Vec::new();
             if let Some(vp) = vocab {
                 let txt = tokio::fs::read_to_string(&vp).await?;
@@ -467,7 +484,13 @@ async fn run(cli: Cli) -> Result<()> {
                 overwrite_audio: true,
             };
             let destination = Output::prepare(out, &cfg)?;
-            let res = run_transcription_pipeline(&client, &cfg).await?;
+            let res = match backend {
+                TranscribeBackend::Gemini => {
+                    let client = gemini(cli.api_key.unwrap_or_default())?;
+                    run_transcription_pipeline(&client, &cfg).await?
+                }
+                TranscribeBackend::Whisper => run_whisper_transcription_pipeline(&cfg).await?,
+            };
             let print = || match cfg.format {
                 OutputFormat::Json => print!("{}", res.rendered),
                 _ => print!("{}", terminal_text(&res.rendered)),

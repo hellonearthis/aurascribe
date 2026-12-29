@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Local faster-whisper transcription helper for AuraScribe.
+
+Outputs a single JSON object on stdout:
+  {"model": "...", "language": "...", "segments": [{"start": 0.0, "end": 1.2, "text": "..."}]}
+"""
+
+import argparse
+import json
+import sys
+
+
+def detect_device(requested: str) -> tuple[str, str]:
+    if requested != "auto":
+        compute = "float16" if requested == "cuda" else "int8"
+        return requested, compute
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda", "float16"
+    except Exception:
+        pass
+    return "cpu", "int8"
+
+
+def normalize_language(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    base = raw.strip().split("-", 1)[0].lower()
+    return base if base.isalpha() and 2 <= len(base) <= 3 else None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Transcribe one audio file with faster-whisper.")
+    parser.add_argument("audio", help="Path to local audio file")
+    parser.add_argument("--model", default="large-v3-turbo", help="Whisper model name or path")
+    parser.add_argument("--language", default=None, help="Optional BCP-47 language hint")
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    parser.add_argument("--compute-type", default=None, help="Optional CTranslate2 compute type")
+    parser.add_argument("--initial-prompt", default=None, help="Optional vocabulary/speaker prompt")
+    args = parser.parse_args()
+
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        print(
+            f"faster-whisper is not installed ({exc}). Install it with: pip install faster-whisper",
+            file=sys.stderr,
+        )
+        return 2
+
+    device, default_compute = detect_device(args.device)
+    compute_type = args.compute_type or default_compute
+    language = normalize_language(args.language)
+
+    model = WhisperModel(args.model, device=device, compute_type=compute_type)
+    segments_iter, info = model.transcribe(
+        args.audio,
+        language=language,
+        initial_prompt=args.initial_prompt or None,
+        vad_filter=True,
+        beam_size=5,
+    )
+
+    segments = []
+    for seg in segments_iter:
+        text = seg.text.strip()
+        if not text:
+            continue
+        segments.append(
+            {
+                "start": round(max(0.0, float(seg.start)), 3),
+                "end": round(max(float(seg.start), float(seg.end)), 3),
+                "text": text,
+            }
+        )
+
+    payload = {
+        "model": f"whisper:{args.model}",
+        "device": device,
+        "language": getattr(info, "language", language) or "",
+        "segments": segments,
+    }
+    json.dump(payload, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
