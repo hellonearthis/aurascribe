@@ -7,7 +7,11 @@ use aurascribe_core::format::OutputFormat;
 use aurascribe_core::gemini::check_model;
 use aurascribe_core::index::TranscriptIndex;
 use aurascribe_core::lyrics::{transcribe_lyrics, LyricsFormat, LyricsResult, DEFAULT_MODEL};
-use aurascribe_core::pipeline::{run_transcription_pipeline_with_progress, PipelineConfig};
+use aurascribe_core::pipeline::{
+    run_transcription_pipeline_with_progress, run_whisper_transcription_pipeline_with_progress,
+    PipelineConfig,
+};
+use aurascribe_core::whisper::DEFAULT_WHISPER_MODEL;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -272,7 +276,7 @@ fn validate_arguments(name: &str, args: &Value) -> Result<()> {
                     .is_none_or(|values| values.contains(value)),
             "Invalid {key}"
         );
-        if key == "model" {
+        if key == "model" && args.get("backend").and_then(Value::as_str) != Some("whisper") {
             check_model(value.as_str().unwrap())?;
         }
         if key == "language_codes" {
@@ -541,7 +545,17 @@ async fn dispatch_tool(
     let detailed = args["response_format"] == "detailed";
     let result = match name {
         "transcribe_media" => {
-            let client = gemini(key)?;
+            let use_whisper = args.get("backend").and_then(Value::as_str) == Some("whisper");
+            let model = match args["model"].as_str() {
+                Some(m) => m.to_string(),
+                None if use_whisper => DEFAULT_WHISPER_MODEL.to_string(),
+                None => "gemini-transcribe-1".to_string(),
+            };
+            let client = if use_whisper {
+                None
+            } else {
+                Some(gemini(key)?)
+            };
             let input = local_input(args["input"].as_str().unwrap())?;
             let dest = destinations()?;
             let cfg = PipelineConfig {
@@ -556,12 +570,17 @@ async fn dispatch_tool(
                 concurrency: args["concurrency"].as_u64().unwrap_or(3) as usize,
                 index_db: dest.index,
                 embed_dim: args["embed_dim"].as_u64().unwrap_or(768) as usize,
-                model: "gemini-transcribe-1".to_string(),
+                model,
                 save_audio: dest.audio,
                 overwrite_audio: dest.overwrite,
             };
             let destination = dest.output;
-            let mut res = run_transcription_pipeline_with_progress(&client, &cfg, report).await?;
+            let mut res = match client {
+                Some(gemini) => {
+                    run_transcription_pipeline_with_progress(&gemini, &cfg, report).await?
+                }
+                None => run_whisper_transcription_pipeline_with_progress(&cfg, report).await?,
+            };
             res.warnings.extend(dest.warning);
             let mut out = destination.path(&res.default_filename);
             if let Some(path) = &out {

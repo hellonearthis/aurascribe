@@ -104,6 +104,20 @@
             "minimum": 1,
             "maximum": 1536,
             "default": 768
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "gemini",
+              "whisper"
+            ],
+            "default": "gemini",
+            "description": "Transcription backend: gemini (cloud, requires GEMINI_API_KEY) or whisper (local faster-whisper, no API key needed)"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional transcription model override (default: gemini-transcribe-1, or large-v3-turbo for whisper)"
           }
         },
         "required": [
