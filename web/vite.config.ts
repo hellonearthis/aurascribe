@@ -130,7 +130,13 @@ const readBody = (req: IncomingMessage, maxBytes: number): Promise<Buffer> =>
     })
   })
 
-const runAurascribe = (args: readonly string[]): Promise<string> =>
+const PROGRESS_PREFIX = 'AURASCRIBE_PROGRESS '
+
+const runAurascribe = (
+  args: readonly string[],
+  signal?: { readonly aborted: boolean; onAbort: (fn: () => void) => void },
+  onProgress?: (event: { readonly completed: number; readonly total: number; readonly stage?: string }) => void,
+): Promise<string> =>
   new Promise((resolve, reject) => {
     const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _gg, ...cleanEnv } = process.env
     const child = spawn('aurascribe', [...args], {
@@ -138,19 +144,49 @@ const runAurascribe = (args: readonly string[]): Promise<string> =>
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const stdout: Buffer[] = []
-    const stderr: Buffer[] = []
+    const stderrLines: string[] = []
+    const lineState = { remainder: '' }
+    if (signal) {
+      signal.onAbort(() => {
+        if (!child.killed) child.kill()
+      })
+    }
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
+    child.stderr.on('data', (chunk: Buffer) => {
+      const text = lineState.remainder + chunk.toString('utf8')
+      const lines = text.split(/\r?\n/)
+      lineState.remainder = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.startsWith(PROGRESS_PREFIX)) {
+          try {
+            const parsed = JSON.parse(line.slice(PROGRESS_PREFIX.length))
+            onProgress?.(parsed)
+          } catch {
+            stderrLines.push(line)
+          }
+        } else if (line.trim()) {
+          stderrLines.push(line)
+        }
+      }
+    })
     child.on('error', reject)
     child.on('close', code => {
-      if (code === 0) {
+      if (signal?.aborted) {
+        reject(new Error('Canceled.'))
+      } else if (code === 0) {
         resolve(Buffer.concat(stdout).toString('utf8'))
       } else {
-        const message = Buffer.concat(stderr).toString('utf8').trim() || `aurascribe exited with code ${code}`
+        const message = stderrLines.join('\n').trim() || `aurascribe exited with code ${code}`
         reject(new Error(message))
       }
     })
   })
+
+const writeNdjson = (res: ServerResponse, payload: unknown) => {
+  if (!res.writableEnded && !res.destroyed) {
+    res.write(`${JSON.stringify(payload)}\n`)
+  }
+}
 
 const sendJson = (res: ServerResponse, status: number, body: unknown) => {
   res.statusCode = status
@@ -190,6 +226,21 @@ const localWhisperPlugin = (): Plugin => ({
       const workDir = mkdtempSync(join(tmpdir(), 'aurascribe-web-'))
       req.setTimeout(0)
       res.setTimeout(0)
+      const stream = req.headers['x-aurascribe-stream'] === '1'
+      const abortState = { aborted: false, listeners: [] as Array<() => void> }
+      const abortSignal = {
+        get aborted() { return abortState.aborted },
+        onAbort(fn: () => void) {
+          if (abortState.aborted) fn()
+          else abortState.listeners.push(fn)
+        },
+      }
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          abortState.aborted = true
+          abortState.listeners.forEach(fn => fn())
+        }
+      })
       try {
         const mime = req.headers['content-type'] ?? 'audio/mpeg'
         const body = await readBody(req, MAX_UPLOAD_BYTES)
@@ -201,6 +252,18 @@ const localWhisperPlugin = (): Plugin => ({
         writeFileSync(filePath, body)
         const offsetSeconds = Number(readHeader(req, 'x-aurascribe-offset') || '0') || 0
         const title = readHeader(req, 'x-aurascribe-title') || 'Recording'
+
+        if (stream) {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/x-ndjson; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.flushHeaders()
+        }
+
+        const onProgress = stream
+          ? (event: { readonly completed: number; readonly total: number; readonly stage?: string }) =>
+              writeNdjson(res, { type: 'progress', ...event })
+          : undefined
 
         if (url === '/api/local/transcribe') {
           const speakers = readHeader(req, 'x-aurascribe-speakers')
@@ -216,9 +279,15 @@ const localWhisperPlugin = (): Plugin => ({
             '--',
             filePath,
           ]
-          const output = await runAurascribe(args)
+          const output = await runAurascribe(args, abortSignal, onProgress)
           const raw = JSON.parse(output) as RawTranscriptJson
-          sendJson(res, 200, rawJsonToChunk(raw, offsetSeconds))
+          const result = rawJsonToChunk(raw, offsetSeconds)
+          if (stream) {
+            writeNdjson(res, { type: 'result', data: result })
+            res.end()
+          } else {
+            sendJson(res, 200, result)
+          }
           return
         }
 
@@ -230,11 +299,23 @@ const localWhisperPlugin = (): Plugin => ({
           '--',
           filePath,
         ]
-        const srt = await runAurascribe(args)
-        sendJson(res, 200, srtToLyrics(srt, title, offsetSeconds))
+        const srt = await runAurascribe(args, abortSignal, onProgress)
+        const result = srtToLyrics(srt, title, offsetSeconds)
+        if (stream) {
+          writeNdjson(res, { type: 'result', data: result })
+          res.end()
+        } else {
+          sendJson(res, 200, result)
+        }
       } catch (err) {
+        if (abortState.aborted) return
         const detail = err instanceof Error ? err.message : 'Local Whisper request failed.'
-        sendJson(res, 500, { error: detail })
+        if (stream && res.headersSent) {
+          writeNdjson(res, { type: 'error', error: detail })
+          res.end()
+        } else {
+          sendJson(res, 500, { error: detail })
+        }
       } finally {
         rmSync(workDir, { recursive: true, force: true })
       }

@@ -9,7 +9,7 @@ use aurascribe_core::lyrics::{
 };
 use aurascribe_core::media::check_audio;
 use aurascribe_core::pipeline::{
-    run_transcription_pipeline, run_whisper_transcription_pipeline, PipelineConfig,
+    run_transcription_pipeline, run_whisper_transcription_pipeline_with_progress, PipelineConfig,
 };
 use aurascribe_core::whisper::DEFAULT_WHISPER_MODEL;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -494,7 +494,13 @@ async fn run(cli: Cli) -> Result<()> {
                     let client = gemini(cli.api_key.unwrap_or_default())?;
                     run_transcription_pipeline(&client, &cfg).await?
                 }
-                TranscribeBackend::Whisper => run_whisper_transcription_pipeline(&cfg).await?,
+                TranscribeBackend::Whisper => {
+                    eprintln!(r#"AURASCRIBE_PROGRESS {{"completed":0,"total":0,"stage":"preparing"}}"#);
+                    run_whisper_transcription_pipeline_with_progress(&cfg, |done, total| {
+                        eprintln!(r#"AURASCRIBE_PROGRESS {{"completed":{done},"total":{total},"stage":"transcribing"}}"#);
+                    })
+                    .await?
+                }
             };
             let print = || match cfg.format {
                 OutputFormat::Json => print!("{}", res.rendered),
@@ -564,13 +570,16 @@ async fn run(cli: Cli) -> Result<()> {
                     } else {
                         &model
                     };
+                    eprintln!(r#"AURASCRIBE_PROGRESS {{"completed":0,"total":0,"stage":"preparing"}}"#);
                     transcribe_lyrics_whisper(
                         &input,
                         lyrics_format,
                         model,
                         save_audio.as_deref(),
                         true,
-                        |_, _| {},
+                        |done, total| {
+                            eprintln!(r#"AURASCRIBE_PROGRESS {{"completed":{done},"total":{total},"stage":"transcribing"}}"#);
+                        },
                     )
                     .await?
                 }

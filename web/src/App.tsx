@@ -254,10 +254,12 @@ export default function App() {
     }
     run(message, async (key, signal, report) => {
       if (useLocal) {
-        report({ message: 'Transcribing locally with Whisper…' })
-        const result = await process(key, { blob: file, offsetSeconds: 0, mimeType: file.type || 'audio/mpeg' }, signal)
+        const chunk = { blob: file, offsetSeconds: 0, mimeType: file.type || 'audio/mpeg' }
+        const result = message === 'Lyrics'
+          ? await transcribeLyricsLocal(chunk, { title, signal }, report)
+          : await transcribeAudioChunkLocal(chunk, { title, signal }, report)
         signal.throwIfAborted()
-        complete([result])
+        complete([result as never])
         return
       }
       const result = await processChunks(prepareAudio(file, signal), signal, report,
@@ -268,10 +270,23 @@ export default function App() {
   }
 
   function transcribe(options: TranscribeOptions) {
+    if (useLocal && file && !link) {
+      run('Transcription', async (_, signal, report) => {
+        const chunk = { blob: file, offsetSeconds: 0, mimeType: file.type || 'audio/mpeg' }
+        const result = await transcribeAudioChunkLocal(chunk, { ...options, title, signal }, report)
+        signal.throwIfAborted()
+        if (!result.turns.length) throw new Error('No speech detected. Try another recording.')
+        setSpeech({ chunks: [result], candidates: options.speakers ?? [], renames: {} })
+        setSelected(null)
+        setOnly('')
+        setRevision(n => n + 1)
+        maybePromptStar()
+      }, true)
+      return
+    }
     processAudio('Transcription', (key, chunk, signal) =>
       'url' in chunk ? transcribeVideo(key, chunk, { ...options, signal })
-        : useLocal ? transcribeAudioChunkLocal(chunk, { ...options, title, signal })
-          : transcribeAudioChunk(key, chunk, { ...options, title, signal }), chunks => {
+        : transcribeAudioChunk(key, chunk, { ...options, title, signal }), chunks => {
       if (!chunks.some(chunk => chunk.turns.length)) throw new Error('No speech detected. Try another recording.')
       setSpeech({ chunks, candidates: options.speakers ?? [], renames: {} })
       setSelected(null)
