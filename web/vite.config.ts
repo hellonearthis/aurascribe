@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
-const MAX_UPLOAD_BYTES = 128 * 1024 * 1024
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 
 interface RawTurn {
   readonly speaker?: string
@@ -109,22 +109,25 @@ const readHeader = (req: IncomingMessage, name: string): string => {
 const readBody = (req: IncomingMessage, maxBytes: number): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    const onData = (chunk: Buffer, total: number) => {
-      const next = total + chunk.length
-      if (next > maxBytes) {
-        req.destroy()
-        reject(new Error('Audio chunk exceeds the local 128 MiB limit.'))
-        return next
-      }
-      chunks.push(chunk)
-      return next
-    }
-    const state = { total: 0 }
+    const state = { total: 0, failed: false }
     req.on('data', (chunk: Buffer) => {
-      state.total = onData(chunk, state.total)
+      if (state.failed) return
+      const next = state.total + chunk.length
+      if (next > maxBytes) {
+        state.failed = true
+        chunks.length = 0
+        reject(new Error('File exceeds the local 1 GiB limit.'))
+        return
+      }
+      state.total = next
+      chunks.push(chunk)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    req.on('end', () => {
+      if (!state.failed) resolve(Buffer.concat(chunks))
+    })
+    req.on('error', err => {
+      if (!state.failed) reject(err)
+    })
   })
 
 const runAurascribe = (args: readonly string[]): Promise<string> =>
@@ -185,6 +188,8 @@ const localWhisperPlugin = (): Plugin => ({
       }
 
       const workDir = mkdtempSync(join(tmpdir(), 'aurascribe-web-'))
+      req.setTimeout(0)
+      res.setTimeout(0)
       try {
         const mime = req.headers['content-type'] ?? 'audio/mpeg'
         const body = await readBody(req, MAX_UPLOAD_BYTES)
