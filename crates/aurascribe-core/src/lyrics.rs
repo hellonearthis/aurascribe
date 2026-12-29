@@ -2,6 +2,7 @@ use crate::format::{default_audio_filename, header_field, sanitize_filename_titl
 use crate::gemini::{check_model, GeminiClient};
 use crate::media::{prepare_chunks, private_temp_dir, resolve_input, PreparedMp3, CHUNK_SECS};
 use crate::subrip::stamp;
+use crate::whisper::{transcribe_segments, WhisperOptions};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::fmt::Write;
@@ -327,6 +328,86 @@ pub async fn transcribe_lyrics(
     if format != LyricsFormat::Md {
         models.push("gemini-transcribe-1".into());
     }
+    Ok(LyricsResult {
+        default_filename: format.filename(&title),
+        title,
+        audio_path: audio.map(PreparedMp3::persist).transpose()?,
+        rendered,
+        lines: song.lines().count(),
+        bpm: song.bpm,
+        key: song.key,
+        mood: song.mood,
+        models,
+    })
+}
+
+pub async fn transcribe_lyrics_whisper(
+    input: &str,
+    format: LyricsFormat,
+    model: &str,
+    save_audio: Option<&Path>,
+    overwrite_audio: bool,
+    progress: impl Fn(usize, usize) + Send + Sync,
+) -> Result<LyricsResult> {
+    let tmp = private_temp_dir()?;
+    let source = resolve_input(input, tmp.path()).await?;
+    let title = source.title;
+    let source_path = source.local_audio_path;
+    let audio = match save_audio {
+        Some(path) => {
+            let name = default_audio_filename(&title);
+            Some(PreparedMp3::new(&source_path, path, &name, false, overwrite_audio).await?)
+        }
+        None => None,
+    };
+    let chunks = prepare_chunks(&source_path, tmp.path()).await?;
+    let opts = WhisperOptions {
+        model: model.to_string(),
+        word_timestamps: format != LyricsFormat::Md,
+        ..WhisperOptions::default()
+    };
+
+    let mut lines = Vec::new();
+    let mut times = Vec::new();
+    let mut models = Vec::new();
+    for (i, (path, _)) in chunks.iter().enumerate() {
+        let (segments, used) = transcribe_segments(path, &opts).await?;
+        if !models.contains(&used) {
+            models.push(used);
+        }
+        let offset_ms = i as u64 * CHUNK_SECS * 1000;
+        for seg in segments {
+            let text = clean(&seg.text);
+            if text.is_empty() {
+                continue;
+            }
+            let (raw_start, raw_end) = if !seg.words.is_empty() {
+                (seg.words[0].start, seg.words.last().unwrap().end)
+            } else {
+                (seg.start, seg.end)
+            };
+            let start = offset_ms + (raw_start.max(0.0) * 1000.0).round() as u64;
+            let start = times
+                .last()
+                .map_or(start, |&(prev_start, _): &(u64, u64)| start.max(prev_start));
+            let end = (offset_ms + (raw_end.max(raw_start) * 1000.0).round() as u64)
+                .max(start + 100);
+            lines.push(text);
+            times.push((start, end));
+        }
+        progress(i + 1, chunks.len());
+    }
+
+    let song = Lyrics {
+        bpm: "Unknown".to_string(),
+        key: "Unknown".to_string(),
+        mood: "Unknown".to_string(),
+        sections: vec![Section {
+            label: "Lyrics".to_string(),
+            lines,
+        }],
+    };
+    let rendered = song.render(&title, format, &times)?;
     Ok(LyricsResult {
         default_filename: format.filename(&title),
         title,

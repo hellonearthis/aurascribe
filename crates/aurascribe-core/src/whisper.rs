@@ -15,6 +15,7 @@ pub struct WhisperOptions {
     pub language_codes: Vec<String>,
     pub initial_prompt: Option<String>,
     pub device: String,
+    pub word_timestamps: bool,
 }
 
 impl Default for WhisperOptions {
@@ -24,6 +25,7 @@ impl Default for WhisperOptions {
             language_codes: Vec::new(),
             initial_prompt: None,
             device: "auto".to_string(),
+            word_timestamps: false,
         }
     }
 }
@@ -35,11 +37,20 @@ struct WhisperOutput {
     segments: Vec<WhisperSegment>,
 }
 
-#[derive(Debug, Deserialize)]
-struct WhisperSegment {
-    start: f64,
-    end: f64,
-    text: String,
+#[derive(Debug, Clone, Deserialize)]
+pub struct WhisperWord {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WhisperSegment {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<WhisperWord>,
 }
 
 fn format_offset_mmss(seconds: f64) -> String {
@@ -108,6 +119,14 @@ pub fn build_initial_prompt(speakers: &[String], vocab: &[String]) -> Option<Str
 }
 
 pub async fn transcribe_file(audio_path: &Path, opts: &WhisperOptions) -> Result<(String, String)> {
+    let (segments, model) = transcribe_segments(audio_path, opts).await?;
+    Ok((format_whisper_turns(&segments), model))
+}
+
+pub async fn transcribe_segments(
+    audio_path: &Path,
+    opts: &WhisperOptions,
+) -> Result<(Vec<WhisperSegment>, String)> {
     let custom_script = std::env::var_os("AURASCRIBE_WHISPER_SCRIPT")
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from);
@@ -140,6 +159,9 @@ pub async fn transcribe_file(audio_path: &Path, opts: &WhisperOptions) -> Result
     if let Some(prompt) = opts.initial_prompt.as_deref().filter(|s| !s.trim().is_empty()) {
         cmd.args(["--initial-prompt", prompt]);
     }
+    if opts.word_timestamps {
+        cmd.arg("--word-timestamps");
+    }
 
     let output = cmd
         .output()
@@ -154,7 +176,7 @@ pub async fn transcribe_file(audio_path: &Path, opts: &WhisperOptions) -> Result
 
     let parsed: WhisperOutput =
         serde_json::from_slice(&output.stdout).context("Invalid JSON from local Whisper helper")?;
-    Ok((format_whisper_turns(&parsed.segments), parsed.model))
+    Ok((parsed.segments, parsed.model))
 }
 
 #[cfg(test)]
@@ -169,16 +191,19 @@ mod tests {
                 start: 0.25,
                 end: 3.5,
                 text: "Hello   from\nlocal whisper.".into(),
+                words: Vec::new(),
             },
             WhisperSegment {
                 start: 4.0,
                 end: 5.0,
                 text: "   ".into(),
+                words: Vec::new(),
             },
             WhisperSegment {
                 start: 65.1,
                 end: 70.0,
                 text: "Second minute.".into(),
+                words: Vec::new(),
             },
         ]);
         let turns = parse_raw_turns(&raw);

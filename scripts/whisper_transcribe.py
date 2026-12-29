@@ -39,6 +39,7 @@ def main() -> int:
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--compute-type", default=None, help="Optional CTranslate2 compute type")
     parser.add_argument("--initial-prompt", default=None, help="Optional vocabulary/speaker prompt")
+    parser.add_argument("--word-timestamps", action="store_true", help="Include word-level timestamps")
     args = parser.parse_args()
 
     try:
@@ -61,6 +62,7 @@ def main() -> int:
         initial_prompt=args.initial_prompt or None,
         vad_filter=True,
         beam_size=5,
+        word_timestamps=args.word_timestamps,
     )
 
     segments = []
@@ -68,13 +70,22 @@ def main() -> int:
         text = seg.text.strip()
         if not text:
             continue
-        segments.append(
-            {
-                "start": round(max(0.0, float(seg.start)), 3),
-                "end": round(max(float(seg.start), float(seg.end)), 3),
-                "text": text,
-            }
-        )
+        item = {
+            "start": round(max(0.0, float(seg.start)), 3),
+            "end": round(max(float(seg.start), float(seg.end)), 3),
+            "text": text,
+        }
+        if args.word_timestamps and getattr(seg, "words", None):
+            item["words"] = [
+                {
+                    "text": w.word.strip(),
+                    "start": round(max(0.0, float(w.start)), 3),
+                    "end": round(max(float(w.start), float(w.end)), 3),
+                }
+                for w in seg.words
+                if w.word and w.word.strip()
+            ]
+        segments.append(item)
 
     payload = {
         "model": f"whisper:{args.model}",

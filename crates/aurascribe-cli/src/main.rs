@@ -4,7 +4,9 @@ use anyhow::{ensure, Context, Result};
 use aurascribe_core::format::OutputFormat;
 use aurascribe_core::gemini::GeminiClient;
 use aurascribe_core::index::{SearchHit, TranscriptIndex};
-use aurascribe_core::lyrics::{transcribe_lyrics, LyricsFormat, DEFAULT_MODEL};
+use aurascribe_core::lyrics::{
+    transcribe_lyrics, transcribe_lyrics_whisper, LyricsFormat, DEFAULT_MODEL,
+};
 use aurascribe_core::media::check_audio;
 use aurascribe_core::pipeline::{
     run_transcription_pipeline, run_whisper_transcription_pipeline, PipelineConfig,
@@ -122,7 +124,10 @@ enum Commands {
         /// Also save a 128 kbps MP3 (default: "<Title> Audio.mp3")
         #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_save_audio_value)]
         save_audio: Option<PathBuf>,
-        /// Lyrics model, with automatic gemini-3.5-flash fallback
+        /// Transcription backend: gemini (cloud) or whisper (local faster-whisper with word timestamps)
+        #[arg(long, value_enum, default_value_t = TranscribeBackend::Gemini)]
+        backend: TranscribeBackend,
+        /// Lyrics model (default: gemini-4-hydrogen, or large-v3-turbo for whisper)
         #[arg(long, default_value = DEFAULT_MODEL)]
         model: String,
     },
@@ -534,20 +539,42 @@ async fn run(cli: Cli) -> Result<()> {
             out,
             format,
             save_audio,
+            backend,
             model,
         } => {
-            let client = gemini(cli.api_key.unwrap_or_default())?;
             let destination = Output::for_paths(out, &input, save_audio.as_deref(), None)?;
-            let res = transcribe_lyrics(
-                &client,
-                &input,
-                LyricsFormat::parse(&format)?,
-                &model,
-                save_audio.as_deref(),
-                true,
-                |_, _| {},
-            )
-            .await?;
+            let lyrics_format = LyricsFormat::parse(&format)?;
+            let res = match backend {
+                TranscribeBackend::Gemini => {
+                    let client = gemini(cli.api_key.unwrap_or_default())?;
+                    transcribe_lyrics(
+                        &client,
+                        &input,
+                        lyrics_format,
+                        &model,
+                        save_audio.as_deref(),
+                        true,
+                        |_, _| {},
+                    )
+                    .await?
+                }
+                TranscribeBackend::Whisper => {
+                    let model = if model == DEFAULT_MODEL {
+                        DEFAULT_WHISPER_MODEL
+                    } else {
+                        &model
+                    };
+                    transcribe_lyrics_whisper(
+                        &input,
+                        lyrics_format,
+                        model,
+                        save_audio.as_deref(),
+                        true,
+                        |_, _| {},
+                    )
+                    .await?
+                }
+            };
             if let Some(path) = destination.path(&res.default_filename) {
                 if let Err(err) = write_lyrics(&path, &res, destination.keeps_existing()) {
                     print!("{}", terminal_text(&res.rendered));
