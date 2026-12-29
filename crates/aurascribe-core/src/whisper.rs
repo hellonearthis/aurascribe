@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tempfile::NamedTempFile;
 use tokio::process::Command;
@@ -16,6 +16,8 @@ pub struct WhisperOptions {
     pub initial_prompt: Option<String>,
     pub device: String,
     pub word_timestamps: bool,
+    pub diarize: bool,
+    pub speaker_bank: Option<PathBuf>,
 }
 
 impl Default for WhisperOptions {
@@ -26,6 +28,8 @@ impl Default for WhisperOptions {
             initial_prompt: None,
             device: "auto".to_string(),
             word_timestamps: false,
+            diarize: false,
+            speaker_bank: None,
         }
     }
 }
@@ -50,6 +54,8 @@ pub struct WhisperSegment {
     pub end: f64,
     pub text: String,
     #[serde(default)]
+    pub speaker: Option<String>,
+    #[serde(default)]
     pub words: Vec<WhisperWord>,
 }
 
@@ -71,8 +77,14 @@ fn format_whisper_turns(segments: &[WhisperSegment]) -> String {
         }
         let start = seg.start.max(0.0);
         let end = seg.end.max(start);
+        let speaker = seg
+            .speaker
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Speaker 1");
         lines.push(format!(
-            "[{} - {}] Speaker 1: {text}",
+            "[{} - {}] {speaker}: {text}",
             format_offset_mmss(start),
             format_offset_mmss(end),
         ));
@@ -164,6 +176,12 @@ pub async fn transcribe_segments(
     if opts.word_timestamps {
         cmd.arg("--word-timestamps");
     }
+    if opts.diarize {
+        cmd.arg("--diarize");
+        if let Some(bank) = &opts.speaker_bank {
+            cmd.arg("--speaker-bank").arg(bank);
+        }
+    }
 
     let output = cmd
         .output()
@@ -193,18 +211,21 @@ mod tests {
                 start: 0.25,
                 end: 3.5,
                 text: "Hello   from\nlocal whisper.".into(),
+                speaker: None,
                 words: Vec::new(),
             },
             WhisperSegment {
                 start: 4.0,
                 end: 5.0,
                 text: "   ".into(),
+                speaker: None,
                 words: Vec::new(),
             },
             WhisperSegment {
                 start: 65.1,
                 end: 70.0,
                 text: "Second minute.".into(),
+                speaker: Some("Speaker 2".into()),
                 words: Vec::new(),
             },
         ]);
@@ -214,6 +235,7 @@ mod tests {
         assert_eq!(turns[0].start.as_deref(), Some("00:00.250"));
         assert_eq!(turns[0].end.as_deref(), Some("00:03.500"));
         assert_eq!(turns[0].text, "Hello from local whisper.");
+        assert_eq!(turns[1].speaker, "Speaker 2");
         assert_eq!(turns[1].start.as_deref(), Some("01:05.100"));
         assert_eq!(turns[1].end.as_deref(), Some("01:10.000"));
     }

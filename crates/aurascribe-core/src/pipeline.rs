@@ -131,6 +131,8 @@ async fn run_pipeline_inner(
         model: cfg.model.clone(),
         language_codes,
         initial_prompt: build_initial_prompt(&candidate_speakers, &vocab),
+        diarize: true,
+        speaker_bank: Some(tmp.path().join("speakers.json")),
         ..WhisperOptions::default()
     };
 
