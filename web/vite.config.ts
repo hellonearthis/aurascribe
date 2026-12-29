@@ -1,8 +1,231 @@
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+
+const MAX_UPLOAD_BYTES = 128 * 1024 * 1024
+
+interface RawTurn {
+  readonly speaker?: string
+  readonly text?: string
+  readonly start?: string
+  readonly end?: string
+}
+
+interface RawPart {
+  readonly turns?: readonly RawTurn[]
+}
+
+interface RawTranscriptJson {
+  readonly model?: string
+  readonly parts?: readonly RawPart[]
+}
+
+const extensionFromMime = (mime: string): string => {
+  const base = mime.split(';')[0].trim().toLowerCase()
+  const map: Readonly<Record<string, string>> = {
+    'audio/mpeg': '.mp3',
+    'audio/mp3': '.mp3',
+    'audio/wav': '.wav',
+    'audio/x-wav': '.wav',
+    'audio/mp4': '.m4a',
+    'audio/m4a': '.m4a',
+    'audio/x-m4a': '.m4a',
+    'audio/aac': '.aac',
+    'audio/flac': '.flac',
+    'audio/ogg': '.ogg',
+    'audio/opus': '.ogg',
+    'audio/webm': '.webm',
+    'video/webm': '.webm',
+    'video/mp4': '.mp4',
+  }
+  return map[base] ?? '.audio'
+}
+
+const parseSrtTimeMs = (stamp: string): number => {
+  const match = stamp.trim().match(/^(\d+):(\d{2}):(\d{2}),(\d{3})$/)
+  if (!match) return 0
+  return (
+    Number(match[1]) * 3_600_000 +
+    Number(match[2]) * 60_000 +
+    Number(match[3]) * 1_000 +
+    Number(match[4])
+  )
+}
+
+const srtToLyrics = (srt: string, title: string, offsetSeconds: number) => {
+  const offsetMs = Math.round(offsetSeconds * 1000)
+  const blocks = srt.trim().split(/\r?\n\r?\n+/).filter(Boolean)
+  const aligned = blocks.flatMap(block => {
+    const lines = block.split(/\r?\n/)
+    const timing = lines[1] ?? ''
+    const [startRaw = '', endRaw = ''] = timing.split('-->')
+    const text = lines.slice(2).join(' ').trim()
+    if (!text || !startRaw.trim() || !endRaw.trim()) return []
+    const start_ms = parseSrtTimeMs(startRaw) + offsetMs
+    const end_ms = Math.max(start_ms + 100, parseSrtTimeMs(endRaw) + offsetMs)
+    return [{ text, start_ms, end_ms, section: 'Lyrics' }]
+  })
+  return {
+    title,
+    bpm: 'Unknown',
+    key: 'Unknown',
+    mood: 'Unknown',
+    sections: [{ label: 'Lyrics', lines: aligned.map(line => line.text) }],
+    words: aligned.map(({ text, start_ms, end_ms }) => ({ text, start_ms, end_ms })),
+    aligned,
+  }
+}
+
+const rawJsonToChunk = (raw: RawTranscriptJson, offsetSeconds: number) => {
+  const turns = (raw.parts ?? []).flatMap(part =>
+    (part.turns ?? [])
+      .filter(turn => (turn.text ?? '').trim().length > 0)
+      .map(turn => ({
+        speaker: turn.speaker || 'Speaker 1',
+        text: (turn.text ?? '').trim(),
+        ...(turn.start ? { start: turn.start } : {}),
+        ...(turn.end ? { end: turn.end } : {}),
+      })),
+  )
+  return {
+    model: raw.model || 'whisper:large-v3-turbo',
+    offsetSeconds,
+    turns,
+    words: [],
+    names: {},
+  }
+}
+
+const readHeader = (req: IncomingMessage, name: string): string => {
+  const value = req.headers[name.toLowerCase()]
+  const text = Array.isArray(value) ? value[0] : value
+  return text ? decodeURIComponent(text) : ''
+}
+
+const readBody = (req: IncomingMessage, maxBytes: number): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    const onData = (chunk: Buffer, total: number) => {
+      const next = total + chunk.length
+      if (next > maxBytes) {
+        req.destroy()
+        reject(new Error('Audio chunk exceeds the local 128 MiB limit.'))
+        return next
+      }
+      chunks.push(chunk)
+      return next
+    }
+    const state = { total: 0 }
+    req.on('data', (chunk: Buffer) => {
+      state.total = onData(chunk, state.total)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+
+const runAurascribe = (args: readonly string[]): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _gg, ...cleanEnv } = process.env
+    const child = spawn('aurascribe', [...args], {
+      env: cleanEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code === 0) {
+        resolve(Buffer.concat(stdout).toString('utf8'))
+      } else {
+        const message = Buffer.concat(stderr).toString('utf8').trim() || `aurascribe exited with code ${code}`
+        reject(new Error(message))
+      }
+    })
+  })
+
+const sendJson = (res: ServerResponse, status: number, body: unknown) => {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(body))
+}
+
+const localWhisperPlugin = (): Plugin => ({
+  name: 'aurascribe-local-whisper',
+  apply: 'serve',
+  configureServer(server) {
+    server.middlewares.use(async (req, res, next) => {
+      const url = (req.url ?? '').split('?')[0]
+      if (url === '/api/local/health' && req.method === 'GET') {
+        sendJson(res, 200, { ok: true, backend: 'whisper' })
+        return
+      }
+      if (req.method !== 'POST' || (url !== '/api/local/transcribe' && url !== '/api/local/lyrics')) {
+        next()
+        return
+      }
+
+      const workDir = mkdtempSync(join(tmpdir(), 'aurascribe-web-'))
+      try {
+        const mime = req.headers['content-type'] ?? 'audio/mpeg'
+        const body = await readBody(req, MAX_UPLOAD_BYTES)
+        if (!body.length) {
+          sendJson(res, 400, { error: 'Empty audio upload.' })
+          return
+        }
+        const filePath = join(workDir, `input${extensionFromMime(mime)}`)
+        writeFileSync(filePath, body)
+        const offsetSeconds = Number(readHeader(req, 'x-aurascribe-offset') || '0') || 0
+        const title = readHeader(req, 'x-aurascribe-title') || 'Recording'
+
+        if (url === '/api/local/transcribe') {
+          const speakers = readHeader(req, 'x-aurascribe-speakers')
+          const language = readHeader(req, 'x-aurascribe-language')
+          const args = [
+            'transcribe',
+            '--backend', 'whisper',
+            '--format', 'json',
+            '--timestamps',
+            '--out', '-',
+            ...(speakers ? ['--speakers', speakers] : []),
+            ...(language ? ['--language', language] : []),
+            '--',
+            filePath,
+          ]
+          const output = await runAurascribe(args)
+          const raw = JSON.parse(output) as RawTranscriptJson
+          sendJson(res, 200, rawJsonToChunk(raw, offsetSeconds))
+          return
+        }
+
+        const args = [
+          'lyrics',
+          '--backend', 'whisper',
+          '--format', 'srt',
+          '--out', '-',
+          '--',
+          filePath,
+        ]
+        const srt = await runAurascribe(args)
+        sendJson(res, 200, srtToLyrics(srt, title, offsetSeconds))
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Local Whisper request failed.'
+        sendJson(res, 500, { error: detail })
+      } finally {
+        rmSync(workDir, { recursive: true, force: true })
+      }
+    })
+  },
+})
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), localWhisperPlugin()],
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/core'] },
   worker: { format: 'es' },
 })

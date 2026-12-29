@@ -20,6 +20,7 @@ import { processChunks, useJob } from './jobs'
 import { exportAudioMp3, prepareAudio } from './lib/ffmpeg'
 import { buildTranscript, cleanSpeaker, defaultAudioFilename, mergeLyrics, timestampSeconds } from './lib/format'
 import { transcribeAudioChunk, transcribeLyrics, transcribeVideo } from './lib/gemini'
+import { checkLocalWhisper, transcribeAudioChunkLocal, transcribeLyricsLocal } from './lib/local'
 import type { Lyrics, TranscribedChunk, TranscribeOptions, VideoLink } from './lib/types'
 import { createSampleSession, loadSampleAudio } from './sample'
 import { speakerNames, speakerSpans, type Range } from './voice'
@@ -61,8 +62,10 @@ export default function App() {
   const [answerTimes, setAnswerTimes] = useState<number[]>([])
   const [sampleAnswer, setSampleAnswer] = useState<Answer>()
   const [starOpen, setStarOpen] = useState(false)
+  const [localWhisper, setLocalWhisper] = useState(false)
   const { run, progress, error, status, cancel, reset } = useJob(dialog)
   const busy = !!progress
+  const useLocal = localWhisper && !readKey()
   const isSample = !!sampleAnswer
   const opened = !!file || !!link
   const title = link ? `YouTube ${link.id}` : file?.name.replace(/\.[^.]+$/, '') || 'Recording'
@@ -91,6 +94,12 @@ export default function App() {
           .map((s): Range => [s.start, s.end])) : []
     return chosen.length ? chosen : undefined
   }, [home, mode, turns, only, matches, answerTimes])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    checkLocalWhisper(controller.signal).then(setLocalWhisper)
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     if (!previewSource) return
@@ -248,13 +257,14 @@ export default function App() {
         (chunk, taskSignal) => process(key, chunk, taskSignal))
       signal.throwIfAborted()
       complete(result)
-    })
+    }, useLocal)
   }
 
   function transcribe(options: TranscribeOptions) {
     processAudio('Transcription', (key, chunk, signal) =>
       'url' in chunk ? transcribeVideo(key, chunk, { ...options, signal })
-        : transcribeAudioChunk(key, chunk, { ...options, title, signal }), chunks => {
+        : useLocal ? transcribeAudioChunkLocal(chunk, { ...options, title, signal })
+          : transcribeAudioChunk(key, chunk, { ...options, title, signal }), chunks => {
       if (!chunks.some(chunk => chunk.turns.length)) throw new Error('No speech detected. Try another recording.')
       setSpeech({ chunks, candidates: options.speakers ?? [], renames: {} })
       setSelected(null)
@@ -444,7 +454,8 @@ export default function App() {
             {file && !isSample && <button type="button" className={song ? 'plain' : 'primary'} disabled={busy} onClick={() =>
               processAudio('Lyrics', async (key, chunk, signal) => {
                 if ('url' in chunk) throw new Error('Lyrics need the audio file.')
-                return transcribeLyrics(key, chunk, { title, signal })
+                return useLocal ? transcribeLyricsLocal(chunk, { title, signal })
+                  : transcribeLyrics(key, chunk, { title, signal })
               },
                 chunks => { setSong(mergeLyrics(chunks)); maybePromptStar() })}>{song ? 'Generate again' : 'Generate lyrics'}</button>}
             {!isSample && !song && !link && privacy}
