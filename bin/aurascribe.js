@@ -55,8 +55,19 @@ async function downloadBinary(version, binPath) {
         return res;
       })
     );
+    const maxArchiveBytes = 256 * 1024 * 1024;
+    const contentLength = Number(response.headers.get("content-length") || 0);
+    if (contentLength > maxArchiveBytes) {
+      throw new Error(`Release archive exceeds ${maxArchiveBytes} byte limit`);
+    }
     const data = Buffer.from(await response.arrayBuffer());
+    if (data.length > maxArchiveBytes) {
+      throw new Error(`Release archive exceeds ${maxArchiveBytes} byte limit`);
+    }
     const expected = (await checksum.text()).trim().split(/\s+/)[0].toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(expected)) {
+      throw new Error(`Checksum mismatch (invalid format) for ${url}`);
+    }
     if (createHash("sha256").update(data).digest("hex") !== expected) {
       throw new Error(`Checksum mismatch for ${url}`);
     }

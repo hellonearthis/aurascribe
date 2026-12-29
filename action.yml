@@ -96,7 +96,7 @@ runs:
         case "$AS_COMMAND" in
           transcribe)
             AS_OUT="${AS_OUT:-transcript.md}"
-            ARGS=(transcribe "$AS_INPUT" --mode "$AS_MODE")
+            ARGS=(transcribe --mode "$AS_MODE")
             [ -n "$AS_SPEAKERS" ] && ARGS+=(--speakers "$AS_SPEAKERS")
             [ -n "$AS_LANGUAGE" ] && ARGS+=(--language "$AS_LANGUAGE")
             [ -n "$AS_INDEX" ] && ARGS+=(--index "$AS_INDEX")
@@ -104,7 +104,7 @@ runs:
             ;;
           lyrics)
             AS_OUT="${AS_OUT:-lyrics.$AS_FORMAT}"
-            ARGS=(lyrics "$AS_INPUT")
+            ARGS=(lyrics)
             ;;
           *) echo "::error::Choose transcribe or lyrics for command."; exit 1 ;;
         esac
@@ -116,5 +116,6 @@ runs:
           false|"") ;;
           *) ARGS+=(--save-audio "$AS_SAVE_AUDIO") ;;
         esac
+        ARGS+=(-- "$AS_INPUT")
         "$RUNNER_TEMP/aurascribe-bin/aurascribe" "${ARGS[@]}"
         printf 'path=%s\n' "$AS_OUT" >> "$GITHUB_OUTPUT"

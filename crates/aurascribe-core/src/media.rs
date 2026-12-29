@@ -494,6 +494,7 @@ fn ytdlp_command(work_dir: &Path) -> Command {
         .args([
             "--ignore-config",
             "--no-cache-dir",
+            "--no-exec",
             "--no-playlist",
             "--playlist-items",
             "1",

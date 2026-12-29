@@ -8,6 +8,28 @@ const headers = {
 const jobId = /^spc_\w{8,64}$/
 const largest = 2_000_000_000
 
+const limitStream = (source: ReadableStream<Uint8Array>, maxBytes: number) => {
+  const reader = source.getReader()
+  const pump = (received: number, controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> =>
+    reader.read().then(({ done, value }) => {
+      if (done) {
+        controller.close()
+        return
+      }
+      const next = received + value.byteLength
+      if (next > maxBytes) {
+        controller.error(new Error('Audio stream exceeds size limit.'))
+        return reader.cancel()
+      }
+      controller.enqueue(value)
+      return pump(next, controller)
+    })
+  return new ReadableStream<Uint8Array>({
+    start: controller => pump(0, controller),
+    cancel: reason => reader.cancel(reason),
+  })
+}
+
 const reply = (body: object, status = 200) => Response.json(body, { status, headers })
 const text = (value: unknown) => typeof value === 'string' ? value.slice(0, 300) : undefined
 
@@ -89,7 +111,8 @@ export async function onRequest({ request, params }: { request: Request; params:
     const audio = await openAudio(address)
     if (!audio) return problem(502)
     const size = audio.headers.get('content-length')
-    return new Response(audio.body, { headers: { ...headers, 'content-type': 'audio/mpeg', ...(size && { 'content-length': size }) } })
+    const body = audio.body ? limitStream(audio.body, largest) : null
+    return new Response(body, { headers: { ...headers, 'content-type': 'audio/mpeg', ...(size && { 'content-length': size }) } })
   } catch {
     return problem(502)
   }

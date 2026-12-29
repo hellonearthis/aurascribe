@@ -517,22 +517,35 @@ async fn dispatch_tool(
     report: impl Fn(usize, usize) + Send + Sync,
 ) -> Result<Value> {
     // Argument presence and types have already been checked against tools/list.
-    let destinations = || {
-        let root = output_root(
+    let mcp_root = || {
+        output_root(
             std::env::var_os("AURASCRIBE_MCP_ROOT"),
             &std::env::current_dir()?,
-        )?;
+        )
+    };
+    let destinations = || {
+        let root = mcp_root()?;
         // The caller can be acting on injected text, so the user decides at startup.
         let may_overwrite = std::env::var_os("AURASCRIBE_MCP_OVERWRITE").is_some_and(|v| v == "1");
         destinations(args, root.as_deref(), may_overwrite)
+    };
+    let local_input = |value: &str| -> Result<String> {
+        if value.contains("://") {
+            return Ok(value.to_string());
+        }
+        let root = mcp_root()?;
+        Ok(inside(root.as_deref(), "input", value)?
+            .to_string_lossy()
+            .into_owned())
     };
     let detailed = args["response_format"] == "detailed";
     let result = match name {
         "transcribe_media" => {
             let client = gemini(key)?;
+            let input = local_input(args["input"].as_str().unwrap())?;
             let dest = destinations()?;
             let cfg = PipelineConfig {
-                input: args["input"].as_str().unwrap().to_string(),
+                input,
                 title_override: None,
                 speakers: strings(args, "speakers"),
                 vocab: strings(args, "vocab"),
@@ -581,29 +594,31 @@ async fn dispatch_tool(
         }
         "transcribe_lyrics" => {
             let client = gemini(key)?;
-            let input = args["input"].as_str().unwrap();
+            let input = local_input(args["input"].as_str().unwrap())?;
             let dest = destinations()?;
             let format = LyricsFormat::parse(args["format"].as_str().unwrap_or("md"))?;
             let model = args["model"].as_str().unwrap_or(DEFAULT_MODEL);
             let audio = dest.audio.as_deref();
             let res =
-                transcribe_lyrics(&client, input, format, model, audio, dest.overwrite, report)
+                transcribe_lyrics(&client, &input, format, model, audio, dest.overwrite, report)
                     .await?;
             return Ok(lyrics_response(res, dest.output, dest.warning, detailed));
         }
         "analyze_audio" => {
             let client = gemini(key)?;
-            let input = Path::new(args["input"].as_str().unwrap());
+            let root = mcp_root()?;
+            let input = inside(root.as_deref(), "input", args["input"].as_str().unwrap())?;
             let question = args["question"].as_str().unwrap();
             let model = args["model"].as_str().unwrap_or("gemini-4-hydrogen");
-            let (bytes, mime) = read_audio(input).await?;
+            let (bytes, mime) = read_audio(&input).await?;
             client.analyze_audio(&bytes, mime, question, model).await?
         }
         "search_transcript_index" => {
-            let db = Path::new(args["index_db"].as_str().unwrap());
+            let root = mcp_root()?;
+            let db = inside(root.as_deref(), "index_db", args["index_db"].as_str().unwrap())?;
             let query = args["query"].as_str().unwrap();
             let top_k = args["top_k"].as_u64().unwrap_or(8) as usize;
-            let hits = search(db, query, args["speaker"].as_str(), top_k, key).await?;
+            let hits = search(&db, query, args["speaker"].as_str(), top_k, key).await?;
             if detailed {
                 serde_json::to_string_pretty(&hits)?
             } else {
@@ -611,11 +626,12 @@ async fn dispatch_tool(
             }
         }
         "get_transcript_section" => {
-            let db = Path::new(args["index_db"].as_str().unwrap());
+            let root = mcp_root()?;
+            let db = inside(root.as_deref(), "index_db", args["index_db"].as_str().unwrap())?;
             let doc_id = args["document_id"].as_i64().unwrap();
             let start = args["start_chunk"].as_i64().unwrap_or(0);
             let limit = args["limit"].as_i64().unwrap_or(20);
-            let idx = TranscriptIndex::open_read_only(db)?;
+            let idx = TranscriptIndex::open_read_only(&db)?;
             serde_json::to_string_pretty(&idx.get_section(doc_id, start, limit)?)?
         }
         other => anyhow::bail!("Unknown tool: {other}"),
@@ -766,7 +782,7 @@ mod tests {
             reply.to_string()
         };
         assert!(text(1).contains("AURASCRIBE_MCP_ROOT"), "{}", text(1));
-        assert!(text(2).contains("requires an audio file"), "{}", text(2));
+        assert!(text(2).contains("AURASCRIBE_MCP_ROOT"), "{}", text(2));
         assert!(text(3).contains("-32602"), "{}", text(3));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
