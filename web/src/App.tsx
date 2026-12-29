@@ -253,6 +253,13 @@ export default function App() {
       return
     }
     run(message, async (key, signal, report) => {
+      if (useLocal) {
+        report({ message: 'Transcribing locally with Whisper…' })
+        const result = await process(key, { blob: file, offsetSeconds: 0, mimeType: file.type || 'audio/mpeg' }, signal)
+        signal.throwIfAborted()
+        complete([result])
+        return
+      }
       const result = await processChunks(prepareAudio(file, signal), signal, report,
         (chunk, taskSignal) => process(key, chunk, taskSignal))
       signal.throwIfAborted()

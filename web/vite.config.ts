@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -162,6 +162,19 @@ const localWhisperPlugin = (): Plugin => ({
   configureServer(server) {
     server.middlewares.use(async (req, res, next) => {
       const url = (req.url ?? '').split('?')[0]
+      if (req.method === 'GET' && (url === '/ffmpeg.js' || url === '/wasm/core.js')) {
+        const asset = resolve(server.config.publicDir, url.slice(1))
+        try {
+          const content = readFileSync(asset)
+          res.statusCode = 200
+          res.setHeader('content-type', 'text/javascript; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(content)
+        } catch {
+          next()
+        }
+        return
+      }
       if (url === '/api/local/health' && req.method === 'GET') {
         sendJson(res, 200, { ok: true, backend: 'whisper' })
         return
