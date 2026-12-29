@@ -6,8 +6,43 @@ Outputs a single JSON object on stdout:
 """
 
 import argparse
+import glob
 import json
+import os
 import sys
+
+
+def register_cuda12_dlls() -> None:
+    """On Windows, ensure CUDA 12 runtime DLLs (cublas64_12.dll) are discoverable
+    even when the system CUDA_PATH points to CUDA 13.x."""
+    if sys.platform != "win32":
+        return
+    candidates: list[str] = []
+    # Check pip-installed nvidia wheels first.
+    for path_entry in sys.path:
+        if path_entry and "site-packages" in path_entry.lower():
+            candidates.extend(glob.glob(os.path.join(path_entry, "nvidia", "*", "bin")))
+    # Check installed CUDA 12.x toolkits (prefer newest 12.x, e.g. v12.8).
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    toolkits = sorted(
+        glob.glob(os.path.join(program_files, "NVIDIA GPU Computing Toolkit", "CUDA", "v12.*", "bin")),
+        reverse=True,
+    )
+    candidates.extend(toolkits)
+
+    current_path = os.environ.get("PATH", "")
+    added: list[str] = []
+    for directory in candidates:
+        if os.path.isfile(os.path.join(directory, "cublas64_12.dll")):
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(directory)
+                except OSError:
+                    pass
+            if directory.lower() not in current_path.lower():
+                added.append(directory)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + [current_path])
 
 
 def detect_device(requested: str) -> tuple[str, str]:
@@ -41,6 +76,8 @@ def main() -> int:
     parser.add_argument("--initial-prompt", default=None, help="Optional vocabulary/speaker prompt")
     parser.add_argument("--word-timestamps", action="store_true", help="Include word-level timestamps")
     args = parser.parse_args()
+
+    register_cuda12_dlls()
 
     try:
         from faster_whisper import WhisperModel
